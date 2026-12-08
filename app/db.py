@@ -103,6 +103,55 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+-- ============================================================
+-- 柜台领件预约（为“已办妥”的交接单 JD 安排领件时段）
+-- ============================================================
+
+-- 柜台接待时段：每个时段只接待一组（一个户组/一张单）。
+CREATE TABLE IF NOT EXISTS counter_slots (
+    slot_no     TEXT PRIMARY KEY,          -- 时段号，如 S01
+    slot_index  INTEGER NOT NULL UNIQUE,   -- 排序用序号（0 起）
+    label       TEXT NOT NULL,             -- 人读说明，如“第 1 时段”
+    created_at  TEXT NOT NULL
+);
+
+-- 领件预约：一张交接单至多一条有效预约（UNIQUE 约束兜底）。
+--   status: booked=已入账可改排；locked=柜员打电话前锁定、不可再挪；
+--           completed=已照约领件（保留台账，时段释放给后续查询/统计）。
+--   version 为乐观锁版本号：每次写入 +1，柜员凭它判断“看到的时段是否已变”。
+CREATE TABLE IF NOT EXISTS pickup_appointments (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_no        TEXT NOT NULL UNIQUE REFERENCES handover_orders(order_no),
+    slot_no         TEXT NOT NULL REFERENCES counter_slots(slot_no),
+    status          TEXT NOT NULL DEFAULT 'booked', -- booked | locked | completed
+    version         INTEGER NOT NULL DEFAULT 1,
+    note            TEXT,                            -- 柜员预约备注（可选）
+    locked_at       TEXT,
+    completed_at    TEXT,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+
+-- 改排预览单：两步式入账时先落一份草稿（不含任何正式预约），
+-- 柜员看过改排名单确认后才与新预约一起原子生效。
+--   status: proposed=待确认；confirmed=已确认入账；cancelled=柜员放弃/被新草稿顶替。
+--   base_schedule_version: 生成草稿那一刻的排期版本号，确认时据此发现“时段已变”。
+CREATE TABLE IF NOT EXISTS booking_drafts (
+    draft_no                TEXT PRIMARY KEY,   -- 草稿号，如 PD-0001
+    seq                     INTEGER NOT NULL UNIQUE,
+    order_no                TEXT NOT NULL REFERENCES handover_orders(order_no),
+    requested_slot_no       TEXT NOT NULL REFERENCES counter_slots(slot_no),
+    status                  TEXT NOT NULL DEFAULT 'proposed', -- proposed | confirmed | cancelled
+    base_schedule_version   INTEGER NOT NULL,
+    proposal_json           TEXT NOT NULL,       -- 完整改排/新建方案快照（JSON）
+    created_at              TEXT NOT NULL,
+    decided_at              TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_pa_slot ON pickup_appointments(slot_no);
+CREATE INDEX IF NOT EXISTS idx_pa_status ON pickup_appointments(status);
+CREATE INDEX IF NOT EXISTS bd_status ON booking_drafts(status);
 """
 
 
@@ -125,6 +174,11 @@ def init_db() -> None:
     """建表（幂等）。"""
     with connect() as conn:
         conn.executescript(SCHEMA_SQL)
+        # 旧库平滑加列：表已存在时 CREATE TABLE IF NOT EXISTS 不会补新列，
+        # 这里按 PRAGMA 检查后幂等 ALTER。
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(pickup_appointments)")}
+        if cols and "note" not in cols:
+            conn.execute("ALTER TABLE pickup_appointments ADD COLUMN note TEXT")
         conn.commit()
 
 

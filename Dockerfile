@@ -6,6 +6,7 @@ ENV PYTHONUNBUFFERED=1 \
     TOY_DB_PATH=/app/data/toy_exchange.db \
     SEED_ON_START=1 \
     MAX_HOUSEHOLDS=12 \
+    COUNTER_SLOT_COUNT=8 \
     HOST=0.0.0.0 \
     PORT=8000
 

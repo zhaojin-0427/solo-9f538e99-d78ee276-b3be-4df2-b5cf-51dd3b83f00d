@@ -19,6 +19,18 @@
   - 复核发现玩具已被别组换走/被其他征询暂留/持有人变化 → 征询 `failed`、写明原因、释放本组暂留。
 - `GET /api/inquiries/{征询号}`：**凭征询号查**完整结果（顺序、确认进度、失败原因、交接单与明细）。
 - `GET /api/households`、`GET /api/inquiries`、`GET /api/health`：登记总览、征询列表、健康检查。
+- **柜台领件预约（为已办妥交接单 JD 安排领件时段）**：
+  - `GET /api/pickups/schedule`：查看柜台时段 `S01…`、各时段占用与**排期版本号** `schedule_version`。
+  - `POST /api/pickups/bookings`：为一张已办妥交接单安排同组各户都能来的时段。一张单只占一个时段、每个时段只接待一组；
+    能排开就受理，必要时把**未锁定**的旧预约挪到其他空时段，并在 `moved_orders` 告知哪些单挪了时段。
+    - `auto_commit=true`（默认）：新预约和改排在一个事务里**一起生效**（直接入账）；
+    - `auto_commit=false`：只生成改排名单草稿（`PD-…`，`committed=false`），正式排期不变，
+      经 `POST /api/pickups/drafts/{草稿号}/confirm` 确认后才入账；等待期间排期若已变（版本号不符/名单失效）则拒绝并入账、原排期照旧。
+  - `POST /api/pickups/lock`：柜员打电话前按“看到的时段”锁定预约（可带 `expected_slot_no/expected_version` 乐观锁）；
+    时段已变则**不锁定**并返回当前新时段/版本供核对；锁定后不可改排、不可被别人挪走。
+  - `POST /api/pickups/complete`：锁定后照约领件（`completed`，台账保留、时段释放）；未锁定不能领件，重复领件幂等。
+  - `GET /api/pickups/appointments/{交接单号}`、`GET /api/pickups/drafts`：凭单查预约、列出/查看/作废草稿。
+  - 排不开（时段被锁定单占用 `SLOT_LOCKED_BY_OTHER`、无空时段 `NO_FREE_SLOT`、时段不存在 `SLOT_NOT_FOUND`）时返回 `ok:false` 与冲突说明，**原排期照旧**。
 - `/docs`：Swagger UI（静态资源随应用打包，**不依赖外网 CDN**），可直接在页面上点 “Try it out” 演示全流程；`/` 是简易中文入口页。
 
 ## 用 Docker Compose 启动（推荐）
@@ -45,7 +57,8 @@ TOY_DB_PATH=./data/toy_exchange.db SEED_ON_START=1 \
 # 打开 http://localhost:8000/docs
 ```
 
-可选环境变量：`TOY_DB_PATH`（库路径）、`MAX_HOUSEHOLDS`（默认 12）、`SEED_ON_START`（默认 1）、`HOST`、`PORT`。
+可选环境变量：`TOY_DB_PATH`（库路径）、`MAX_HOUSEHOLDS`（默认 12）、`SEED_ON_START`（默认 1）、
+`COUNTER_SLOT_COUNT`（柜台领件时段总数，默认 8）、`HOST`、`PORT`。
 
 ## 在 /docs 里的演示顺序
 
@@ -64,6 +77,14 @@ TOY_DB_PATH=./data/toy_exchange.db SEED_ON_START=1 \
    再查 `GET /api/households` 可见 T02 归 H01、T03 归 H02、T01 归 H03。
 5. 落空演示：对 H04/H05 的 `XQ-....` 让 H05 发 `decision:"reject"`，观察 `status=failed`、原因与 T04/T05 释放；
    或用 `reserve_locks:false` 为 H09 连建两个同环征询，先完成第一个，再确认第二个，观察“玩具已被 XQ-.... 换走”的交接复核失败。
+6. 柜台领件预约（先确保已有办妥的 `JD-0001`）：
+   - `GET /api/pickups/schedule` 看时段 `S01…` 与排期版本号；
+   - `POST /api/pickups/bookings`，body `{"order_no":"JD-0001","slot_no":"S02","auto_commit":true}` 直接入账；
+     再把另一张单约到同一 `S02`，观察返回的 `moved_orders`（未锁定的 `JD-0001` 被自动挪到其他空时段）；
+   - 把 `auto_commit` 改成 `false` 先拿草稿号 `PD-…` 看改排名单，确认前正式排期不变，再调
+     `POST /api/pickups/drafts/PD-…/confirm` 入账；等待期若有人锁定/改了排期，确认会被拒且原排期照旧；
+   - `POST /api/pickups/lock` 带 `expected_slot_no/expected_version` 锁定；故意填旧时段可看到“时段已变、返回新时段核对”；
+   - `POST /api/pickups/complete` 照约领件。
 
 ## 命令行演示与自动化实测
 
@@ -74,12 +95,17 @@ python3 -m pip install -r requirements-dev.txt
 # 一键端到端实测：自动拉起两个真实 uvicorn 服务（播种库 + 空库），70 项断言
 python3 scripts/verify_e2e.py
 
+# 柜台领件预约专项实测：自动拉起两个真实 uvicorn 服务（8 时段主库 + 3 时段排满库），77 项断言
+python3 scripts/verify_pickups.py
+
 # 对已运行的服务跑主套件（服务需已播种 12 户）
 python3 scripts/verify_e2e.py --base-url http://localhost:8000
+python3 scripts/verify_pickups.py --base-url http://localhost:8000
 
 # curl 版完整演示（针对 localhost:8000 的播种服务，会真实改写数据；重置请重启/清库）
 bash scripts/demo.sh
 ```
 
-- 最新一次实测断言清单：`scripts/verify_report.txt`（70 passed, 0 failed）。
+- 最新一次实测断言清单：`scripts/verify_report.txt`（70 passed, 0 failed）；
+  领件预约专项：`scripts/verify_pickups_report.txt`（77 passed, 0 failed）。
 - 最新一次 `demo.sh` 真实输出存档：`scripts/demo_output.txt`。

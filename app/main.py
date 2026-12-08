@@ -18,7 +18,16 @@ from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
 from fastapi.staticfiles import StaticFiles
 
-from . import config, db, seed, service
+from . import appointment_service, config, db, seed, service
+from .appointment_models import (
+    BookPickupRequest,
+    BookingResult,
+    CommitDraftRequest,
+    CompletePickupRequest,
+    LockPickupRequest,
+    LockResult,
+    ScheduleView,
+)
 from .models import (
     ConfirmRequest,
     CreateInquiryRequest,
@@ -33,13 +42,15 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.init_db()
+    appointment_service.ensure_counter_slots_boot()
     if config.SEED_ON_START:
         inserted = seed.seed_if_empty()
         if inserted:
             print("[toy-exchange] 已写入 12 户演示数据（小车/拼图/积木 3 户闭环等）")
         else:
             print("[toy-exchange] 检测到已有数据，跳过演示播种")
-    print(f"[toy-exchange] SQLite: {config.DB_PATH}（最多 {config.MAX_HOUSEHOLDS} 户）")
+    print(f"[toy-exchange] SQLite: {config.DB_PATH}（最多 {config.MAX_HOUSEHOLDS} 户，"
+          f"柜台时段 {config.COUNTER_SLOT_COUNT} 个）")
     yield
 
 
@@ -52,7 +63,14 @@ app = FastAPI(
         "2. `POST /api/inquiries` 从发起人出发找人数最少的闭环，返回交换顺序与征询号；\n"
         "3. 各户 `POST /api/inquiries/{征询号}/confirm` 确认或拒绝（同户重报确认幂等）；\n"
         "4. 全部确认后按入账快照一次办妥整组交接；拒绝或玩具被别组换走则结束征询、释放暂留；\n"
-        "5. `GET /api/inquiries/{征询号}` 凭号查结果。"
+        "5. `GET /api/inquiries/{征询号}` 凭号查结果。\n\n"
+        "## 柜台领件预约（已办妥交接单 JD）\n"
+        "- 一张单只占一个时段，每个时段只接待一组；柜员填同组各户都能来的时段号。\n"
+        "- `POST /api/pickups/bookings`：有排法就受理；必要时把未锁定旧预约挪到其他时段。\n"
+        "  `auto_commit=true` 直接入账并告知哪些单挪了时段；`false` 只给改排名单（草稿），确认后才入账。\n"
+        "- `POST /api/pickups/lock`：打电话前按看到的时段锁定；时段已变返回新时段供核对（乐观锁）。\n"
+        "- `POST /api/pickups/complete`：锁定后照约领件。\n"
+        "- 排不开会说明冲突（如时段被锁定单占用、无空时段），原排期照旧。"
     ),
     version="1.0.0",
     lifespan=lifespan,
@@ -119,6 +137,18 @@ code{background:#f3f4f6;padding:2px 6px;border-radius:4px}</style></head>
 </ol>
 <p>落空演示：对 <code>H04/H05</code> 的征询让一户 reject；或用 <code>reserve_locks=false</code> 建两个同环征询，
 先完成其一，再确认其二，观察“玩具已被别组换走”。</p>
+<h3>柜台领件预约演示（交接单办妥后）</h3>
+<ol>
+<li>先按上面流程办妥至少一张交接单（如 <code>JD-0001</code>）；</li>
+<li><code>GET /api/pickups/schedule</code> 查看柜台时段 <code>S01…</code> 与排期版本号；</li>
+<li><code>POST /api/pickups/bookings</code>，body <code>{"order_no":"JD-0001","slot_no":"S02","auto_commit":true}</code>
+直接入账；再约 <code>JD-0002</code> 到同一时段，观察未锁定的 <code>JD-0001</code> 被自动挪到其他时段（<code>moved_orders</code>）；</li>
+<li>把 <code>auto_commit</code> 改 <code>false</code> 先拿草稿号 <code>PD-…</code> 看改排名单，再调
+<code>POST /api/pickups/drafts/{草稿号}/confirm</code> 入账；</li>
+<li><code>POST /api/pickups/lock</code> 带上 <code>expected_slot_no/expected_version</code> 锁定；
+故意填错时段可看到“时段已变、返回新时段核对”的冲突；</li>
+<li><code>POST /api/pickups/complete</code> 照约领件。</li>
+</ol>
 </body></html>"""
     )
 
@@ -155,6 +185,68 @@ def get_inquiry(inquiry_no: str) -> InquiryResult:
           summary="某户确认/拒绝；同户重复确认幂等，不会重复出单")
 def confirm(inquiry_no: str, req: ConfirmRequest) -> InquiryResult:
     return service.submit_confirmation(inquiry_no, req)
+
+
+# ============================================================
+# 柜台领件预约（已办妥交接单）
+# ============================================================
+
+@app.get("/api/pickups/schedule", tags=["柜台领件"], response_model=ScheduleView,
+         summary="查看柜台排期：全部时段、各时段占用与预约（含排期版本号）")
+def pickup_schedule() -> ScheduleView:
+    return appointment_service.get_schedule()
+
+
+@app.get("/api/pickups/appointments/{order_no}", tags=["柜台领件"],
+         summary="凭交接单号查领件预约（时段、状态、版本、同组各户）")
+def pickup_appointment(order_no: str) -> dict:
+    return appointment_service.get_appointment(order_no).model_dump()
+
+
+@app.post("/api/pickups/bookings", tags=["柜台领件"], response_model=BookingResult,
+          summary="为已办妥交接单安排领件时段；可直接入账或先出改排名单（草稿）")
+def book_pickup(req: BookPickupRequest) -> BookingResult:
+    return appointment_service.book_pickup(req)
+
+
+@app.get("/api/pickups/drafts", tags=["柜台领件"], summary="列出改排草稿（可按状态过滤）")
+def list_pickup_drafts(status: str | None = None) -> dict:
+    return appointment_service.list_drafts(status)
+
+
+@app.get("/api/pickups/drafts/{draft_no}", tags=["柜台领件"], summary="凭草稿号查看改排名单")
+def get_pickup_draft(draft_no: str) -> dict:
+    return appointment_service.get_draft(draft_no)
+
+
+@app.post("/api/pickups/drafts/{draft_no}/confirm", tags=["柜台领件"],
+          response_model=BookingResult,
+          summary="确认改排名单并入账；等确认期间排期已变则拒绝并保持原排期")
+def confirm_pickup_draft(draft_no: str, req: CommitDraftRequest) -> BookingResult:
+    if req.draft_no != draft_no:
+        raise service.ApiError(
+            422, "DRAFT_NO_MISMATCH",
+            f"路径草稿号 {draft_no} 与请求体 {req.draft_no} 不一致。",
+        )
+    return appointment_service.confirm_draft(draft_no)
+
+
+@app.post("/api/pickups/drafts/{draft_no}/cancel", tags=["柜台领件"],
+          summary="作废旧草稿（正式排期不受影响）")
+def cancel_pickup_draft(draft_no: str) -> dict:
+    return appointment_service.cancel_draft(draft_no)
+
+
+@app.post("/api/pickups/lock", tags=["柜台领件"], response_model=LockResult,
+          summary="打电话前按看到的时段锁定预约；时段已变则返回新时段供核对")
+def lock_pickup(req: LockPickupRequest) -> LockResult:
+    return appointment_service.lock_pickup(req)
+
+
+@app.post("/api/pickups/complete", tags=["柜台领件"],
+          summary="锁定后照约领件（预约置 completed，台账保留）")
+def complete_pickup(req: CompletePickupRequest) -> dict:
+    return appointment_service.complete_pickup(req)
 
 
 def custom_openapi():

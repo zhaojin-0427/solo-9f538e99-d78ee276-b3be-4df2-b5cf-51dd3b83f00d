@@ -93,7 +93,62 @@
 - 临时测试服务与临时库由脚本自动拉起/清理；`data/`、`__pycache__/`、`*.db` 已被 `.gitignore`/`.dockerignore` 排除；
   交付文件树见 `git status`（新增 `app/`、`scripts/`、`Dockerfile`、`docker-compose.yml`、`README.md`、`DELIVERY.md` 等，均为未跟踪/未提交状态）。
 
-## 四、待补事项与已知限制（如实说明）
+## 三·补、柜台领件预约（本次新增功能）
+
+### 3A.1 需求与落实对照
+
+| 需求（口语条目） | 落实 | 位置 |
+|---|---|---|
+| 给**已办妥**的交接单加柜台领件预约 | 仅 `inquiries.status=completed` 且存在 `handover_orders` 的单可约；未办妥/不存在分别 409 `ORDER_NOT_READY` / 404 `ORDER_NOT_FOUND` | `appointment_service.py:_load_order_for_booking` |
+| 柜员填同组各户都能来的时段号，一张单只占一个时段、每个时段只接待一组 | `pickup_appointments.order_no UNIQUE`（一单一预约）；求解器与写入保证一时段最多一张 active 单；预约视图返回同组各户名单 | `db.py`、`appointment_service.py:_solve` |
+| 有排法就受理，必要时把**未锁定**旧预约挪到其他时段 | 回溯/确定性求解：locked 单固定不可挪，booked 单被挤时按原时段就近安置到最靠前空时段；`moved_orders` 逐条告知挪了谁、从哪到哪 | `appointment_service.py:_solve` |
+| 柜员打电话前按看到的时段锁定，时段已变给新时段核对 | `POST /api/pickups/lock` 带 `expected_slot_no/expected_version` 乐观锁；不符返回 `ok:false` + 当前 `current_slot_no/current_version`，不锁定 | `appointment_service.py:lock_pickup` |
+| 锁定后照约领件 | `POST /api/pickups/complete`，仅 locked 可领（booked 409 `NOT_LOCKED`），置 completed、时段释放、台账保留；重复领件幂等 | `appointment_service.py:complete_pickup` |
+| 可直接入账并告知挪了哪些单 | `auto_commit=true`：新预约+改排在同一 `BEGIN IMMEDIATE` 事务原子生效，返回 `moved_orders` | `book_pickup` |
+| 也可先给柜员看改排名单再等确认 | `auto_commit=false`：落 `booking_drafts` 草稿（`PD-…`），正式排期不变，返回预览视图 | `book_pickup`、`_preview_views` |
+| 等确认时旧预约仍可锁定，名单还能照办才入账 | 等待期锁定接口照常工作；确认时比对 `base_schedule_version` 并重新求解，方案一致才入账，否则作废草稿、原排期照旧 | `confirm_draft` |
+| 新预约和改排一起生效，排不开说明冲突、原排期照旧 | 单事务提交；`SLOT_LOCKED_BY_OTHER`/`NO_FREE_SLOT`/`SLOT_NOT_FOUND` 均 `ok:false` 且不写正式数据、不推进版本号 | `_solve`、`book_pickup` |
+| 用原 SQLite 卷保存并查询排期 | 同库新增 `counter_slots`/`pickup_appointments`/`booking_drafts` 三表 + `meta` 排期版本号；`CREATE TABLE IF NOT EXISTS` 平滑升级旧卷（已用带旧表的库验证 12 户数据无损） | `db.py` |
+| Docker Compose 启动、`/docs` 演示 | compose/Dockerfile 增加 `COUNTER_SLOT_COUNT`（默认 8）；9 个新路由全部带中文 OpenAPI 描述，本地 Swagger UI 可直接 Try it out | `main.py`、`docker-compose.yml`、`Dockerfile` |
+
+### 3A.2 数据模型与状态机
+
+- `counter_slots(slot_no PK, slot_index, label)`：柜台时段 `S01…`，启动按 `COUNTER_SLOT_COUNT` 幂等补齐。
+- `pickup_appointments(order_no UNIQUE→handover_orders, slot_no→counter_slots, status, version, locked_at, completed_at, …)`：
+  状态机 `booked → locked → completed`；`booked` 可改约/可被挪，`locked` 不可挪不可改，`completed` 为历史台账不占时段。
+  每行带 `version`，每次改动 +1，用于柜员端乐观锁。
+- `booking_drafts(draft_no PK, order_no, requested_slot_no, status[proposed/confirmed/cancelled], base_schedule_version, proposal_json)`：
+  两步式改排名单；同单新草稿自动顶替旧草稿（旧的置 cancelled）。
+- `meta.pickup_schedule_version`：全局排期版本号，**仅在正式写入**（新建/改排/锁定/领件）时 +1，草稿不推进；柜员据此判断“看到的排期是否已变”。
+
+### 3A.3 实测结果（均为真实 HTTP + 真实 SQLite）
+
+- 专项端到端 `scripts/verify_pickups.py`：自动拉起两个真实 uvicorn（8 时段主库 :8771、3 时段排满库 :8772），
+  **77 项断言全部通过、退出码 0**，报告存 `scripts/verify_pickups_report.txt`。覆盖：
+  - P0–P2 文档/9 条新路由/时段初始化、仅办妥单可约、未知单 404、未知时段 `SLOT_NOT_FOUND`；
+  - P3–P5 直接入账、同时段再约自动改排（JD-0001 S02→S01）、连锁改排（JD-0002 S02→S03）、一时段只一组；
+  - P6 锁定成功、乐观锁冲突返回新时段 S03/v2、冲突后仍 booked、重复锁定幂等、只给单号也能锁；
+  - P7 锁定时段拒新单 `SLOT_LOCKED_BY_OTHER`（指明 blocker）、锁定单改约 409、冲突后原排期不变；
+  - P8/P8b 两步式草稿（确认前不入账、版本不动）、确认后一起生效、重复确认 409、同单新草稿顶替、手动作废、状态过滤；
+  - P9/P10/P11 锁定单建草稿 409、不存在草稿 404、booked 直接领件 409 `NOT_LOCKED`、照约领件、重复领件幂等、领件释放时段、completed 不可再约/再锁；
+  - P12 直接查 SQLite 核对落库：4 行预约单号唯一、活跃时段互异、版本号落 meta、8 个时段、草稿台账；
+  - D1–D5 独立 3 时段库：NOT_LOCKED、草稿正面改排、等待期目标单被锁定→名单失效拒绝且原排期照旧、草稿列表/过滤、
+    排满 `NO_FREE_SLOT`（版本不推进）、锁定时段 `SLOT_LOCKED_BY_OTHER`、两步式排不开不产生草稿。
+- **并发实测（手工压力，未计入断言数）**：4 线程同时把 4 张不同单约到同一 S02，全部 200 受理、自动改排无碰撞、版本号精确为 4；
+  5 线程并发锁定同一预约，最终恰为一条 locked（其余幂等回放）；4 线程并发确认同一草稿，恰 1 个 200、其余 409 `DRAFT_ALREADY_CONFIRMED`。
+  依赖进程内 `WRITE_LOCK` + SQLite `BEGIN IMMEDIATE` 串行化。
+- **旧卷兼容实测**：把改动前的 `data/toy_exchange.db` 复制为临时库启动，新三表/8 时段自动建立，原 12 户与既有表数据无损、接口可用。
+- 原有 `scripts/verify_e2e.py` 回归 **70 项仍全部通过**，未破坏征询/交接既有能力。
+
+### 3A.4 新增/改动文件
+
+- 新增：`app/appointment_models.py`（预约 DTO）、`app/appointment_service.py`（求解器+预约/草稿/锁定/领件/查询）、
+  `scripts/verify_pickups.py`（77 项专项实测）、`scripts/verify_pickups_report.txt`（实测报告）。
+- 改动：`app/db.py`（三张新表 + 索引，幂等迁移）、`app/config.py`（`COUNTER_SLOT_COUNT`）、
+  `app/main.py`（9 条新路由、启动初始化时段、入口页演示步骤、OpenAPI 描述）、
+  `docker-compose.yml`/`Dockerfile`（时段环境变量）、`README.md`/本报告。
+
+
 
 1. **本沙箱无法实际运行 Docker Compose**：环境内没有 `docker`/`dockerd`/compose 二进制、没有 `/var/run/docker.sock`、
    当前用户非 root 且无 sudo、内核禁用用户命名空间（`unshare -U` EPERM）、无任何 capability，rootless 容器运行时也缺前置工具。
@@ -105,19 +160,25 @@
    数据模型也便于后续扩展为多个可接受编号（届时最短环搜索的价值会更充分）。
 4. 部署形态为单容器 + SQLite 命名卷；进程内写锁面向单 uvicorn worker。SQLite `BEGIN IMMEDIATE` + busy_timeout
    对多进程写入也有串行保护，但高并发/多副本场景建议迁移 PostgreSQL 并把锁与状态机放到数据库事务。
-5. 未引入 pytest/CI；`scripts/verify_e2e.py` 是可重复运行的集成实测（70 断言、退出码语义），可直接接入 CI。
+5. 未引入 pytest/CI；`scripts/verify_e2e.py`（70 断言）与 `scripts/verify_pickups.py`（77 断言）都是可重复运行的集成实测（退出码语义），可直接接入 CI。
 6. 时间戳为 UTC ISO8601；演示数据为固定 12 户剧情，首次启动自动播种，重置需 `docker compose down -v` 或删除库文件。
 7. Swagger UI 静态资源（Apache-2.0 的 swagger-ui-dist 5，含 LICENSE 与许可声明）已 vendoring 到 `app/static/swagger-ui/`；
    应用本身没有自研前端页面，交互演示以 `/docs` 与脚本为准（题目要求即是在 `/docs` 演示）。
+8. **领件预约的改排候选范围**：当前实现允许被挤的未锁定预约改到任意其他空时段（按原时段就近、确定性安置），
+   并未为每张单单独维护“可接受时段集合”。题意中“挪到原先填的其他时段”按“柜员原先为该单填的时段优先保留、
+   冲突时再就近另置”实现；若业务要求严格限定每组只能在若干固定候选时段内改排，需要在表中再加每单候选时段集合并收紧求解器。
+9. 领件预约同样没有身份认证（见第 2 条）；`schedule_version` 是全局自增版本号而非每实体向量时钟，
+   足以支撑题目要求的“打电话前核对时段是否已变”，但不提供操作人审计。
 
-## 五、复现实验（三条命令）
+## 五、复现实验（命令）
 
 ```bash
 # 1) 容器方式（需 Docker）
 docker compose up --build        # 然后浏览器打开 http://localhost:8000/docs
 
 # 2) 自动化实测（本机 Python 3.11，先 pip install -r requirements.txt -r requirements-dev.txt）
-python3 scripts/verify_e2e.py    # 期望：70 passed, 0 failed
+python3 scripts/verify_e2e.py       # 期望：70 passed, 0 failed（征询/交接回归）
+python3 scripts/verify_pickups.py   # 期望：77 passed, 0 failed（柜台领件预约专项）
 
 # 3) curl 全流程演示（另起一个播种服务后）
 python3 -m uvicorn app.main:app --port 8000 &

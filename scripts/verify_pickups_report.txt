@@ -1,0 +1,127 @@
+  · 临时目录：/tmp/toy-pickup-e2e-_418uern
+  · 启动主服务 (8 时段) 127.0.0.1:8771 ...
+
+===== P0 文档、路由与时段初始化 =====
+  [PASS] GET /docs 返回 Swagger UI
+  [PASS] OpenAPI 含领件路径 /api/pickups/schedule
+  [PASS] OpenAPI 含领件路径 /api/pickups/appointments/{order_no}
+  [PASS] OpenAPI 含领件路径 /api/pickups/bookings
+  [PASS] OpenAPI 含领件路径 /api/pickups/drafts
+  [PASS] OpenAPI 含领件路径 /api/pickups/drafts/{draft_no}
+  [PASS] OpenAPI 含领件路径 /api/pickups/drafts/{draft_no}/confirm
+  [PASS] OpenAPI 含领件路径 /api/pickups/drafts/{draft_no}/cancel
+  [PASS] OpenAPI 含领件路径 /api/pickups/lock
+  [PASS] OpenAPI 含领件路径 /api/pickups/complete
+  [PASS] 柜台初始化 8 个时段 S01…
+  [PASS] 初始排期版本号为 0 且无预约
+
+===== P1 准备 4 张已办妥交接单 JD-0001..JD-0004 =====
+  [PASS] 办妥 4 张交接单 JD-0001..JD-0004
+
+===== P2 只有已办妥单能预约；未知单/未知时段报错 =====
+  [PASS] 不存在交接单 404 ORDER_NOT_FOUND
+  [PASS] 未知时段 ok=false 且 code=SLOT_NOT_FOUND、不入账
+  [PASS] 未预约查询 404 APPOINTMENT_NOT_FOUND
+
+===== P3 直接入账：JD-0001 约 S02 =====
+  [PASS] 受理成功并正式入账
+  [PASS] 预约备注落库并在视图返回
+  [PASS] 预约视图含同组各户（H01/H02/H03）与 group_size=3
+  [PASS] 凭单号查到预约 v1、S02、booked
+
+===== P4 同时段再约触发改排：JD-0002 约 S02，JD-0001 自动挪到最靠前空时段 S01 =====
+  [PASS] JD-0002 入账 S02，版本号升到 2
+  [PASS] moved_orders 告知 JD-0001 从 S02 挪到 S01 且 locked=false
+  [PASS] JD-0001 正式落在 S01 且版本号 +1=2
+
+===== P5 连锁改排：JD-0003 再约 S02，把 JD-0002 挤到 S03 =====
+  [PASS] JD-0003 入账 S02，版本号升到 3
+  [PASS] JD-0002 被挤到 S03
+  [PASS] 一个时段只接待一组（S01=JD-0001, S02=JD-0003, S03=JD-0002）
+
+===== P6 锁定与乐观锁冲突 =====
+  [PASS] 按看到的时段/版本锁定 JD-0001 成功
+  [PASS] 时段已变：不锁定并返回当前新时段 S03/v2 供核对
+  [PASS] 冲突后 JD-0002 仍是 booked 未被锁定
+  [PASS] 用新时段核对后锁定 JD-0002 成功
+  [PASS] 重复锁定幂等回放 ok=true
+  [PASS] 只给单号也可锁定 JD-0003
+
+===== P7 锁定单不可挪：想把新单/改约放进锁定时段被拒，原排期照旧 =====
+  [PASS] S01 被锁定的 JD-0001 占 -> SLOT_LOCKED_BY_OTHER 且不入账
+  [PASS] 锁定单改约 409 APPOINTMENT_LOCKED
+  [PASS] 冲突后原排期不变（S01 仍 JD-0001）
+
+===== P8 两步式：先看改排名单（草稿），确认后才一起生效 =====
+  [PASS] auto_commit=false 只生成草稿、committed=false
+  [PASS] 草稿预览含入账后的全部预约视图
+  [PASS] 确认前正式排期没有 JD-0004、版本号不变
+  [PASS] 可凭草稿号查名单与 base/current 版本
+  [PASS] 确认后草稿入账，JD-0004 落 S04，版本号 +1
+  [PASS] 重复确认草稿 409 DRAFT_ALREADY_CONFIRMED
+
+===== P8b 同单新草稿顶替旧草稿、手动作废（8 时段有空位，草稿均可解） =====
+  [PASS] 为 JD-0004 生成第一份改约草稿
+  [PASS] 同单生成更新草稿（号不同）
+  [PASS] 旧草稿被自动顶替为 cancelled，正式排期不变
+  [PASS] 手动作废成功
+  [PASS] 作废后再确认 409 DRAFT_CANCELLED
+  [PASS] 可按 status=cancelled 过滤草稿，且带 base/current 版本号
+
+===== P8c 预约备注：不带备注改约保留原备注，带新备注则覆盖 =====
+  [PASS] 备注写入成功
+  [PASS] 不带备注再次提交，原备注保留
+  [PASS] 带新备注提交则覆盖
+
+===== P9 草稿与锁定的互斥（完整两步语义在独立 3 时段服务 D1-D5 覆盖） =====
+  [PASS] 对已锁定单建草稿 409 APPOINTMENT_LOCKED
+  [PASS] 确认不存在草稿 404 DRAFT_NOT_FOUND
+
+===== P10 领件前置校验（完整领件流程见 P11） =====
+  · NOT_LOCKED 409 路径在 D1 专用步骤覆盖
+
+===== P11 领件：锁定后照约领件；重复领件幂等；领件释放时段 =====
+  [PASS] JD-0001 按锁定时段 S01 完成领件
+  [PASS] 重复领件幂等 replay=true
+  [PASS] 已领件单不能再次预约 409 PICKUP_COMPLETED
+  [PASS] 领件后 S01 释放为空闲，completed 预约仍在台账 appointments 里
+  [PASS] 已领件单锁定 409 PICKUP_COMPLETED
+
+===== P12 落库核对：同一 SQLite 卷、一单一时段、版本号与状态机 =====
+  [PASS] pickup_appointments 落 4 行且 order_no 唯一
+  [PASS] 活跃预约时段互不相同（一时段一组）
+  [PASS] 排期版本号落 meta 表且与接口一致
+  [PASS] counter_slots 落 8 行
+  [PASS] 草稿台账含 confirmed 记录
+  · 启动草稿失效专用服务 (3 时段) 127.0.0.1:8772 ...
+
+===== D0 准备 4 张已办妥交接单 =====
+  [PASS] 独立库办妥 JD-0001..JD-0004
+
+===== D1 未锁定不能领件（NOT_LOCKED） =====
+  [PASS] booked 单直接领件 409 NOT_LOCKED
+
+===== D2 草稿正面路径：等待期无变化，确认后新预约与改排一起生效 =====
+  [PASS] 生成草稿，含改排名单 JD-0002 S02->S03，且未入账
+  [PASS] 确认前正式排期不变（JD-0002 仍 S02、无 JD-0003）
+  [PASS] 确认入账：JD-0003 落 S02，JD-0002 改到 S03，一起生效
+  [PASS] 入账后 S01=JD-0001, S02=JD-0003, S03=JD-0002
+
+===== D3 等待期目标单自身被锁定 -> 草稿名单失效，确认拒绝、原排期照旧 =====
+  [PASS] JD-0003 改约草稿生成（拟腾出 S02、占用 S01 并挪动 JD-0001）
+  [PASS] 等待确认期间旧预约 JD-0003 仍可锁定
+  [PASS] 确认被拒且草稿 cancelled、未入账
+  [PASS] 原排期照旧：JD-0003 仍锁定在原时段 S02，没改成 S01
+
+===== D4 草稿列表与状态过滤 =====
+  [PASS] 草稿列表返回 D2(confirmed) 与 D3(cancelled) 等全部草稿
+  [PASS] 按 status=cancelled 过滤只返回作废草稿
+  [PASS] 按 status=confirmed 过滤只返回已入账草稿
+  [PASS] 列表项带 base/current 排期版本号，便于柜员判断名单是否过期
+
+===== D5 排满无空时段：新单预约 NO_FREE_SLOT，原排期照旧且版本不推进 =====
+  [PASS] 3 时段全满
+  [PASS] 排不开 NO_FREE_SLOT（被挤单无处可去）
+  [PASS] 失败不推进排期版本号、原排期照旧
+  [PASS] 锁定时段 SLOT_LOCKED_BY_OTHER 且指明 blocker=JD-0003
+  [PASS] 两步式排不开也不生成草稿

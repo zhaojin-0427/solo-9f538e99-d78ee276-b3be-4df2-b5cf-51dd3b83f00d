@@ -13,6 +13,8 @@ services:
       # 首次启动且库为空时，自动播种题目中的 12 户演示数据。
       SEED_ON_START: "1"
       MAX_HOUSEHOLDS: "12"
+      # 柜台领件时段总数（启动时确保 counter_slots 有 S01…S08）。
+      COUNTER_SLOT_COUNT: "8"
     volumes:
       - toy-data:/app/data
     restart: unless-stopped
