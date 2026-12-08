@@ -1,0 +1,14 @@
+.git
+.gitignore
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+data/
+*.db
+*.db-wal
+*.db-shm
+scripts/__pycache__/
+*.log

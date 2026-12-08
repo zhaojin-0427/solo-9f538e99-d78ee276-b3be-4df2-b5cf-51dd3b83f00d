@@ -1,0 +1,91 @@
+  · 临时目录：/tmp/toy-e2e-t_4xvqhy
+  · 启动播种服务 (12 户) 127.0.0.1:8765 ...
+  · 启动空库服务 127.0.0.1:8766 ...
+
+===== S0 服务与 /docs =====
+  [PASS] GET /api/health 200 ok
+  [PASS] GET /docs 返回 Swagger UI
+  [PASS] OpenAPI 含路径 /api/register
+  [PASS] OpenAPI 含路径 /api/inquiries
+  [PASS] OpenAPI 含路径 /api/inquiries/{inquiry_no}
+  [PASS] OpenAPI 含路径 /api/inquiries/{inquiry_no}/confirm
+  [PASS] OpenAPI 含路径 /api/households
+
+===== S1 剧情主线：H01 小车 -> H02 拼图 -> H03 积木 -> 小车（锁定暂留，全部确认办妥） =====
+  [PASS] 播种 12 户
+  [PASS] 创建征询 HTTP 200
+  [PASS] 返回 found=true 与征询号 XQ-0001
+  [PASS] 最少闭环为 3 户
+  [PASS] 闭环顺序 T01->T02->T03
+  [PASS] 交换顺序先满足发起人：H02 交 T02 给 H01；H03 交 T03 给 H02；H01 交 T01 给 H03
+  [PASS] 锁定模式 hold_mode=locked
+  [PASS] 三户初始均 pending
+  [PASS] H01 确认后等待其余户
+  [PASS] 同户重复确认幂等（不报错、不推进异常）
+  [PASS] H02 确认后 2/3
+  [PASS] 最后一户确认触发一次办妥
+  [PASS] 生成交接单 JD-0001 且含 3 条明细
+  [PASS] 凭征询号查询为 completed
+  [PASS] 办妥后同户重报确认只回放、不出新单
+  [PASS] 交接后 T02 拼图归 H01（小车家收到愿收拼图）
+  [PASS] 交接后 T03 积木归 H02（拼图家收到愿收积木）
+  [PASS] 交接后 T01 小车归 H03（积木家收到愿收小车）
+  [PASS] 落库：handover_orders 仅 1 张单且关联 XQ-0001
+  [PASS] 落库：JD-0001 恰 3 条交接明细
+
+===== S2 落空-拒绝：H04/H05 二人闭环锁定，H05 拒绝 -> 征询失败并释放暂留 =====
+  [PASS] 创建 XQ-0002 二人闭环 [T04,T05]
+  [PASS] 步骤1 为 H05 交 T05 皮球给发起人 H04
+  [PASS] 拒绝后征询 failed 且原因含拒绝户 H05
+  [PASS] 凭号查询到失败原因与拒绝计数
+  [PASS] 释放后 T04/T05 回到 available 且无暂留征询
+  [PASS] 重复拒绝幂等回放（不重复处理、不生成单据）
+  [PASS] 终态后迟到确认只回放
+  [PASS] 拒绝的征询没有生成交接单
+
+===== S3 凑不成：H06 玩偶链进入 T07/T08 二人环但不经过 H06 =====
+  [PASS] H06 返回 found=false 且不发征询号
+  [PASS] 原因解释链路与不闭合
+  [PASS] 未知发起户返回 404 错误码 HOUSEHOLD_NOT_FOUND
+  [PASS] 查不存在征询号返回 404 INQUIRY_NOT_FOUND
+  [PASS] 非闭环户确认返回 404 PARTICIPANT_NOT_IN_INQUIRY
+
+===== S4 落空-玩具已被别组换走：H09..H12 共享模式建两个同环征询 A/B =====
+  [PASS] 共享模式连续建出 XQ-0003(A) 与 XQ-0004(B)，同为 4 人环
+  [PASS] 共享模式不改玩具状态（仍 available）
+  [PASS] A 组四户确认后办妥 JD-0002
+  [PASS] T09..T12 已被 XQ-0003 换走
+  [PASS] B 组全部确认但交接复核拦截 -> failed
+  [PASS] 失败原因明确指出玩具已被 XQ-0003 换走
+  [PASS] 凭 XQ-0004 查询为 failed 且无交接单
+  [PASS] 落库：只有 XQ-0001、XQ-0003 两张交接单，B(XQ-0004) 未出单
+
+===== S5 锁定互斥与办完后发起人不可再发起（复用 S2 释放后的 H04/H05） =====
+  [PASS] H04/H05 释放后可再建锁定征询 XQ-0005
+  [PASS] T04/T05 被 XQ-0005 暂留 held
+  [PASS] 被暂留的玩具不能进入新征询（found=false 且原因含暂留）
+  [PASS] XQ-0005 两户确认后办妥 JD-0003
+  [PASS] 已换走玩具的发起人再次征询被拒（原因含已完成征询号）
+
+===== S6 12 户上限与登记冲突 =====
+  [PASS] 第 13 户登记返回 409 HOUSEHOLD_LIMIT_REACHED
+  [PASS] 重复户编号返回 409 HOUSEHOLD_EXISTS
+  [PASS] 非法户编号（含感叹号）被 422 拒绝
+  [PASS] 空白户名称被 422 拒绝
+
+===== R1 空库纯 API 登记题目剧情三户并跑通交接 =====
+  [PASS] 登记 H01/T01
+  [PASS] 登记 H02/T02
+  [PASS] 登记 H03/T03
+  [PASS] 登记后共 3 户，上限仍为 12
+  [PASS] 同户二次登记 409 HOUSEHOLD_EXISTS
+  [PASS] 重复玩具编号 409 TOY_EXISTS
+  [PASS] 愿收自己的玩具 422 SELF_WANT_NOT_ALLOWED
+  [PASS] 非法户编号被 422 拒绝
+  [PASS] 纯登记数据上找到剧情 3 人环并生成 XQ-0001
+  [PASS] 剧情环办妥 completed/JD-0001
+  [PASS] 归属轮换正确：T02->H01、T03->H02、T01->H03
+
+===== R2 愿收编号尚未登记时给出明确凑不成原因 =====
+  [PASS] 可登记悬空愿收编号（登记不强制目标存在）
+  [PASS] 悬空目标导致 found=false 且原因含尚未登记

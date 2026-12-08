@@ -1,0 +1,255 @@
+
+──────── 0. 健康检查与登记总览 ────────
+{
+    "ok": true,
+    "service": "toy-exchange-station",
+    "version": "1.0.0"
+}
+
+已登记 12/12 户：
+  H01 小车家   带来 T01 小车 -> 愿收 T02 （状态 available）
+  H02 拼图家   带来 T02 拼图 -> 愿收 T03 （状态 available）
+  H03 积木家   带来 T03 积木 -> 愿收 T01 （状态 available）
+  H04 绘本家   带来 T04 绘本 -> 愿收 T05 （状态 available）
+  H05 皮球家   带来 T05 皮球 -> 愿收 T04 （状态 available）
+  H06 玩偶家   带来 T06 布偶玩偶 -> 愿收 T07 （状态 available）
+  H07 魔方家   带来 T07 三阶魔方 -> 愿收 T08 （状态 available）
+  H08 娃娃家   带来 T08 洋娃娃 -> 愿收 T07 （状态 available）
+  H09 恐龙家   带来 T09 恐龙玩具 -> 愿收 T10 （状态 available）
+  H10 飞机家   带来 T10 航模飞机 -> 愿收 T11 （状态 available）
+  H11 火车家   带来 T11 小火车 -> 愿收 T12 （状态 available）
+  H12 轮船家   带来 T12 玩具轮船 -> 愿收 T09 （状态 available）
+
+──────── 1. 主线：H01 小车家发起，找最少人数闭环（锁定暂留） ────────
+POST /api/inquiries  {initiator_household_no: H01, reserve_locks: true}
+{
+    "found": true,
+    "message": "已从发起人 小车家（H01）出发找到 3 户、3 件玩具的最少人数闭环，征询号 XQ-0001。交换顺序见 exchange_steps（第 1 步先让发起人收到愿收玩具）。请各户用 POST /api/inquiries/XQ-0001/confirm 逐户确认；全部确认后将按入账快照一次办妥整组交接。已暂留（锁定）本组全部玩具，其他征询不会再选用它们。",
+    "reason": null,
+    "trace": [],
+    "inquiry_no": "XQ-0001",
+    "seq": 1,
+    "status": "confirming",
+    "initiator_household_no": "H01",
+    "initiator_household_name": "小车家",
+    "reserve_locks": true,
+    "hold_mode": "locked",
+    "cycle_size": 3,
+    "created_at": "2026-12-07T23:53:47Z",
+    "finished_at": null,
+    "note": null,
+    "cycle": [
+        {
+            "position": 0,
+            "household_no": "H01",
+            "household_name": "小车家",
+            "toy_no": "T01",
+            "toy_name": "小车",
+            "wanted_toy_no": "T02",
+            "receives_toy_no": "T02",
+            "confirm_status": "pending",
+            "confirm_note": null,
+            "confirmed_at": null,
+            "toy_status": "held",
+            "toy_held_by": "XQ-0001",
+            "toy_exchanged_by": null
+        },
+        {
+            "position": 1,
+            "household_no": "H02",
+            "household_name": "拼图家",
+            "toy_no": "T02",
+            "toy_name": "拼图",
+            "wanted_toy_no": "T03",
+            "receives_toy_no": "T03",
+            "confirm_status": "pending",
+            "confirm_note": null,
+            "confirmed_at": null,
+            "toy_status": "held",
+            "toy_held_by": "XQ-0001",
+            "toy_exchanged_by": null
+        },
+        {
+            "position": 2,
+            "household_no": "H03",
+            "household_name": "积木家",
+            "toy_no": "T03",
+            "toy_name": "积木",
+            "wanted_toy_no": "T01",
+            "receives_toy_no": "T01",
+            "confirm_status": "pending",
+            "confirm_note": null,
+            "confirmed_at": null,
+            "toy_status": "held",
+            "toy_held_by": "XQ-0001",
+            "toy_exchanged_by": null
+        }
+    ],
+    "exchange_steps": [
+        {
+            "step": 1,
+            "giver_household_no": "H02",
+            "giver_household_name": "拼图家",
+            "toy_no": "T02",
+            "toy_name": "拼图",
+            "receiver_household_no": "H01",
+            "receiver_household_name": "小车家",
+            "received_toy_no": "T02"
+        },
+        {
+            "step": 2,
+            "giver_household_no": "H03",
+            "giver_household_name": "积木家",
+            "toy_no": "T03",
+            "toy_name": "积木",
+            "receiver_household_no": "H02",
+            "receiver_household_name": "拼图家",
+            "received_toy_no": "T03"
+        },
+        {
+            "step": 3,
+            "giver_household_no": "H01",
+            "giver_household_name": "小车家",
+            "toy_no": "T01",
+            "toy_name": "小车",
+            "receiver_household_no": "H03",
+            "receiver_household_name": "积木家",
+            "received_toy_no": "T01"
+        }
+    ],
+    "confirmation_summary": {
+        "total": 3,
+        "pending": 3,
+        "confirmed": 0,
+        "rejected": 0
+    },
+    "handover": null,
+    "replay": false,
+    "event": "inquiry_created"
+}
+征询号：XQ-0001；交换顺序（第 1 步先让发起人收到愿收玩具）：
+  第1步：H02 拼图家 交出 T02 拼图 → H01 小车家
+  第2步：H03 积木家 交出 T03 积木 → H02 拼图家
+  第3步：H01 小车家 交出 T01 小车 → H03 积木家
+
+──────── 2. 三户逐户确认（H01 重复确认一次，验证幂等） ────────
+POST /api/inquiries/XQ-0001/confirm  household=H01 decision=confirm
+  -> confirmed_waiting | confirming | 户 小车家 已确认（1/3 户）；尚有 2 户待确认，全部确认后自动一次办妥交接。
+POST /api/inquiries/XQ-0001/confirm  household=H01 decision=confirm
+  -> confirmation_replayed | confirming | 户 小车家 此前已确认；同户重报确认是幂等的，不会重复出单。
+POST /api/inquiries/XQ-0001/confirm  household=H02 decision=confirm
+  -> confirmed_waiting | confirming | 户 拼图家 已确认（2/3 户）；尚有 1 户待确认，全部确认后自动一次办妥交接。
+POST /api/inquiries/XQ-0001/confirm  household=H03 decision=confirm
+  -> handover_completed | completed | 全部 3 户已确认，整组交接已按入账时状态一次办妥，交接单号 JD-0001。可凭征询号 XQ-0001 查询。
+
+──────── 3. 凭征询号查结果（应 completed + 交接单 JD-0001） ────────
+  status = completed | query
+  message = 该征询已全部确认，整组交接已按入账快照一次办妥。
+  交接单: JD-0001 created: 2026-12-07T23:53:48Z
+    1. H02 交 T02 拼图 -> H01
+    2. H03 交 T03 积木 -> H02
+    3. H01 交 T01 小车 -> H03
+  确认进度: {'total': 3, 'pending': 0, 'confirmed': 3, 'rejected': 0}
+
+──────── 4. 落空演示 A：H04/H05 二人环，H05 拒绝 -> 征询失败、释放 T04/T05 ────────
+新建征询 XQ-0002；H04 先确认，H05 拒绝
+{
+    "found": true,
+    "message": "已记录拒绝，征询结束并释放本组暂留玩具。",
+    "reason": "户 皮球家（H05，应交出 T05 皮球）拒绝确认参加本次征询：这周不想换了。征询结束，本组暂留的玩具已释放。",
+    "trace": [],
+    "inquiry_no": "XQ-0002",
+    "seq": 2,
+    "status": "failed",
+    "initiator_household_no": "H04",
+    "initiator_household_name": "绘本家",
+    "reserve_locks": true,
+    "hold_mode": "locked",
+    "cycle_size": 2,
+    "created_at": "2026-12-07T23:53:48Z",
+    "finished_at": "2026-12-07T23:53:48Z",
+    "note": null,
+    "cycle": [
+        {
+            "position": 0,
+            "household_no": "H04",
+            "household_name": "绘本家",
+            "toy_no": "T04",
+            "toy_name": "绘本",
+            "wanted_toy_no": "T05",
+            "receives_toy_no": "T05",
+            "confirm_status": "confirmed",
+            "confirm_note": null,
+            "confirmed_at": "2026-12-07T23:53:48Z",
+            "toy_status": "available",
+            "toy_held_by": null,
+            "toy_exchanged_by": null
+        },
+        {
+            "position": 1,
+            "household_no": "H05",
+            "household_name": "皮球家",
+            "toy_no": "T05",
+            "toy_name": "皮球",
+            "wanted_toy_no": "T04",
+            "receives_toy_no": "T04",
+            "confirm_status": "rejected",
+            "confirm_note": "这周不想换了",
+            "confirmed_at": "2026-12-07T23:53:48Z",
+            "toy_status": "available",
+            "toy_held_by": null,
+            "toy_exchanged_by": null
+        }
+    ],
+    "exchange_steps": [
+        {
+            "step": 1,
+            "giver_household_no": "H05",
+            "giver_household_name": "皮球家",
+            "toy_no": "T05",
+            "toy_name": "皮球",
+            "receiver_household_no": "H04",
+            "receiver_household_name": "绘本家",
+            "received_toy_no": "T05"
+        },
+        {
+            "step": 2,
+            "giver_household_no": "H04",
+            "giver_household_name": "绘本家",
+            "toy_no": "T04",
+            "toy_name": "绘本",
+            "receiver_household_no": "H05",
+            "receiver_household_name": "皮球家",
+            "received_toy_no": "T04"
+        }
+    ],
+    "confirmation_summary": {
+        "total": 2,
+        "pending": 0,
+        "confirmed": 1,
+        "rejected": 1
+    },
+    "handover": null,
+    "replay": false,
+    "event": "inquiry_failed_by_rejection"
+}
+
+查询 XQ-0002：
+  status = failed
+  reason = 户 皮球家（H05，应交出 T05 皮球）拒绝确认参加本次征询：这周不想换了。征询结束，本组暂留的玩具已释放。
+T04/T05 状态（应恢复 available）：
+  T04 绘本: available held_by=None owner=H04
+  T05 皮球: available held_by=None owner=H05
+
+──────── 5. 凑不成演示：H06 玩偶的愿收链进入 T07/T08 环但不经过 H06 ────────
+  found = False
+  reason = 从发起人玩具 T06 沿愿收链为 T06 -> T07 -> T08，随后进入由 T07 -> T08 -> T07 组成的闭环；该闭环不经过发起人 T06，因此无法组成“从发起人出发”的交换闭环。
+
+──────── 6. 落空演示 B：共享模式两个同环征询，A 先办妥，B 最后确认时发现玩具已被换走 ────────
+同环两个共享征询：A=XQ-0003，B=XQ-0004
+A 组全部确认已办妥（JD 单生成）
+B 组最后一户 H12 确认 -> 交接复核拦截：
+  -> inquiry_failed_at_handover | failed | 全部户虽已确认，但交接复核未通过，征询结束并释放本组暂留玩具，详见 reason。
+     reason: 各户均已确认，但按入账时状态复核交接条件失败：玩具 T09（恐龙玩具）已被征询 XQ-0003 换走；玩具 T09 当前持有人已不是入账时的 H09；玩具 T10（航模飞机）已被征询 XQ-0003 换走；玩具 T10 当前持有人已不是入账时的 H10；玩具 T11（小火车）已被征询 XQ-0003 换走；玩具 T11 当前持有人已不是入账时的 H11；玩具 T12（玩具轮船）已被征询 XQ-0003 换走；玩具 T12 当前持有人已不是入账时的 H12。
+
+──────── 完成。交互式演示请打开 http://localhost:8000/docs ────────

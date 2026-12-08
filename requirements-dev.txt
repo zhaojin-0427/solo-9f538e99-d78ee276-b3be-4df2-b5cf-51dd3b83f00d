@@ -1,0 +1,2 @@
+# 仅 scripts/verify_e2e.py 端到端实测需要；应用镜像本身只装 requirements.txt
+httpx==0.29.0

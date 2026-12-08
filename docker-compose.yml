@@ -1,0 +1,28 @@
+services:
+  toy-exchange:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: toy-exchange-station:latest
+    container_name: toy-exchange-station
+    ports:
+      - "8000:8000"
+    environment:
+      # SQLite 库文件放在挂载卷里，容器重建数据不丢。
+      TOY_DB_PATH: /app/data/toy_exchange.db
+      # 首次启动且库为空时，自动播种题目中的 12 户演示数据。
+      SEED_ON_START: "1"
+      MAX_HOUSEHOLDS: "12"
+    volumes:
+      - toy-data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+
+volumes:
+  toy-data:
+    name: toy-exchange-data

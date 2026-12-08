@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+# 本地运行产生的 SQLite 数据（容器使用命名卷，不受影响）
+data/
+*.db
+*.db-wal
+*.db-shm
+# 临时与验证输出
+/tmp/
+*.log
